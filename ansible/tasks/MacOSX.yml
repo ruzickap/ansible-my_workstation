@@ -1173,11 +1173,9 @@
   when: omniwm_settings.stat.exists
   tags: omniwm
 
-- name: Configure OmniWM workspaces
-  ansible.builtin.replace:
-    path: ~/.config/omniwm/settings.luau
-    regexp: '(?<=^    workspaces = \{\n)(?:        .*\n)*(?=    \},$)'
-    replace: |
+- name: Set OmniWM workspaces table
+  ansible.builtin.set_fact:
+    omniwm_workspaces: |
       {% for i in range(1, 9) %}
               {
                   id = "{{ ('omniwm-workspace-' ~ i) | to_uuid | upper }}",
@@ -1188,6 +1186,13 @@
                   name = "{{ i }}",
               },
       {% endfor %}
+  tags: omniwm
+
+- name: Configure OmniWM workspaces
+  ansible.builtin.replace:
+    path: ~/.config/omniwm/settings.luau
+    regexp: '(?<=^    workspaces = \{\n)(?:        .*\n)*(?=    \},$)'
+    replace: "{{ omniwm_workspaces }}"
   when: omniwm_settings.stat.exists
   tags: omniwm
 
@@ -1217,7 +1222,7 @@
   ansible.builtin.assert:
     that:
       - omniwm_settings_luau.content | b64decode is search('binding = "Option[+]Shift[+]Return",\n +id = "toggleFullscreen",')
-      - ('omniwm-workspace-8' | to_uuid | upper) in (omniwm_settings_luau.content | b64decode)
+      - ('\n    workspaces = {\n' ~ omniwm_workspaces ~ '    },\n') in (omniwm_settings_luau.content | b64decode)
     quiet: true
   when: omniwm_settings.stat.exists
   tags: omniwm
