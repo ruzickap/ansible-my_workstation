@@ -1279,6 +1279,9 @@
       option: greedy_cask
       value: "true"
     - section: git
+      option: arguments
+      value: '"--rebase --autostash"'
+    - section: git
       option: fallback_to_fetch_default
       value: "true"
     - section: git
