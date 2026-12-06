@@ -1091,19 +1091,29 @@
       text = "Visual Studio Code"
       # keep-sorted end
 
-# OmniWM rejects incomplete settings files, so only patch the one it creates
-- name: Check if OmniWM settings.toml exists
+# A partial settings.luau unassigns every hotkey missing from its list,
+# so only patch the full file OmniWM creates (4-space indent, sorted keys)
+- name: Check if OmniWM settings.luau exists
   ansible.builtin.stat:
-    path: ~/.config/omniwm/settings.toml
+    path: ~/.config/omniwm/settings.luau
   register: omniwm_settings
+  tags: omniwm
+
+# inactiveIconOpacity is optional, so a fresh settings.luau lacks it
+- name: Add OmniWM inactiveIconOpacity key
+  ansible.builtin.replace:
+    path: ~/.config/omniwm/settings.luau
+    regexp: '^(    workspaceBar = \{\n)(?![\s\S]*^        inactiveIconOpacity = )'
+    replace: '\1        inactiveIconOpacity = 1,\n'
+  when: omniwm_settings.stat.exists
+  tags: omniwm
 
 - name: Configure OmniWM
-  community.general.ini_file:
-    path: ~/.config/omniwm/settings.toml
-    section: "{{ item.section }}"
-    option: "{{ item.option }}"
-    value: "{{ item.value }}"
-    mode: u=rw,g=r,o=r
+  register: omniwm_config
+  ansible.builtin.replace:
+    path: ~/.config/omniwm/settings.luau
+    regexp: '^(    {{ item.section }} = \{\n(?:        .*\n)*?        {{ item.option }} = )(?:\{\n(?:            .*\n)*        \}|.*),$'
+    replace: '\g<1>{{ item.value }},'
   loop:
     # keep-sorted start block=yes
     - section: borders
@@ -1117,7 +1127,7 @@
       value: "true"
     - section: gaps
       option: size
-      value: "0.0"
+      value: "0"
     - section: general
       option: defaultLayoutType
       value: '"dwindle"'
@@ -1129,13 +1139,15 @@
       value: "false"
     - section: hiddenBar
       option: hiddenBundleIDs
-      value: '["com.tinyspeck.slackmacgap", "com.okta.mobile", "com.apple.KerberosMenuExtra"]'
+      value: '{ "com.tinyspeck.slackmacgap", "com.okta.mobile", "com.apple.KerberosMenuExtra" }'
     - section: statusMenu
       option: hiddenControls
-      value: '["bordersEnabled", "focusCrossesMonitorAtEdge", "focusFollowsWindowToMonitor", "mouseWarpEnabled", "moveCrossesMonitorAtEdge", "moveMouseToFocusedWindow", "preventSleepEnabled"]'
+      value: >-
+        { "bordersEnabled", "focusCrossesMonitorAtEdge", "focusFollowsWindowToMonitor", "mouseWarpEnabled",
+        "moveCrossesMonitorAtEdge", "moveMouseToFocusedWindow", "preventSleepEnabled" }
     - section: statusMenu
       option: hiddenMenuItems
-      value: '["advanced", "appRules", "checkForUpdates", "diagnostics", "helpLinks", "hiddenIcons", "openShellFolder", "reportBug", "sponsors"]'
+      value: '{ "advanced", "appRules", "checkForUpdates", "diagnostics", "helpLinks", "hiddenIcons", "openShellFolder", "sponsors" }'
     - section: workspaceBar
       option: hideEmptyWorkspaces
       value: "true"
@@ -1144,92 +1156,110 @@
       value: "true"
     - section: workspaceBar
       option: inactiveIconOpacity
-      value: "1.0"
+      value: "1"
     - section: workspaceBar
       option: showFloatingWindows
       value: "true"
     # keep-sorted end
   when: omniwm_settings.stat.exists
+  tags: omniwm
 
 # Option+Return is used by Midnight Commander (copy filename to prompt)
 - name: Set OmniWM toggleFullscreen hotkey
   ansible.builtin.replace:
-    path: ~/.config/omniwm/settings.toml
-    regexp: '^binding = ".*"\n(id = "toggleFullscreen")$'
-    replace: 'binding = "Option+Shift+Return"\n\1'
+    path: ~/.config/omniwm/settings.luau
+    regexp: '^(\s+binding = )".*"(,\n\s+id = "toggleFullscreen",)$'
+    replace: '\1"Option+Shift+Return"\2'
   when: omniwm_settings.stat.exists
+  tags: omniwm
 
-# [[workspaces]] is the last section OmniWM writes (sorted keys)
+- name: Set OmniWM workspaces table
+  ansible.builtin.set_fact:
+    omniwm_workspaces: |
+      {% for i in range(1, 9) %}
+              {
+                  id = "{{ ('omniwm-workspace-' ~ i) | to_uuid | upper }}",
+                  layoutType = "default",
+                  monitorAssignment = {
+                      type = "{{ 'main' if i <= 4 else 'secondary' }}",
+                  },
+                  name = "{{ i }}",
+              },
+      {% endfor %}
+  tags: omniwm
+
 - name: Configure OmniWM workspaces
   ansible.builtin.replace:
-    path: ~/.config/omniwm/settings.toml
-    regexp: '^\[\[workspaces\]\][\s\S]*\Z'
-    replace: |-
-      {% for i in range(1, 9) %}
-      [[workspaces]]
-      id = "{{ ('omniwm-workspace-' ~ i) | to_uuid | upper }}"
-      layoutType = "default"
-      name = "{{ i }}"
-
-      [workspaces.monitorAssignment]
-      type = "{{ 'main' if i <= 4 else 'secondary' }}"
-      {% if not loop.last %}
-
-      {% endif %}
-      {% endfor %}
+    path: ~/.config/omniwm/settings.luau
+    regexp: '(?<=^    workspaces = \{\n)(?:        .*\n)*(?=    \},$)'
+    replace: "{{ omniwm_workspaces }}"
   when: omniwm_settings.stat.exists
+  tags: omniwm
 
-# The workspace bar lives in the shell profile, not in settings.toml
+- name: Read OmniWM settings.luau
+  ansible.builtin.slurp:
+    path: ~/.config/omniwm/settings.luau
+  register: omniwm_settings_luau
+  when: omniwm_settings.stat.exists
+  tags: omniwm
+
+# replace reports "ok" when its regexp matches nothing, so verify the result
+- name: Check OmniWM settings were applied
+  ansible.builtin.assert:
+    that:
+      - >-
+        omniwm_settings_luau.content | b64decode is search('^    ' ~ item.item.section ~ ' = [{]\n(?:        .*\n)*?        '
+        ~ item.item.option ~ ' = ' ~ (item.item.value | regex_escape) ~ ',$', multiline=true)
+    fail_msg: "{{ item.item.section }}.{{ item.item.option }} not found in settings.luau"
+    quiet: true
+  loop: "{{ omniwm_config.results }}"
+  loop_control:
+    label: "{{ item.item.section }}.{{ item.item.option }}"
+  when: omniwm_settings.stat.exists
+  tags: omniwm
+
+- name: Check OmniWM hotkey and workspaces were applied
+  ansible.builtin.assert:
+    that:
+      - omniwm_settings_luau.content | b64decode is search('binding = "Option[+]Shift[+]Return",\n +id = "toggleFullscreen",')
+      - ('\n    workspaces = {\n' ~ omniwm_workspaces ~ '    },\n') in (omniwm_settings_luau.content | b64decode)
+    quiet: true
+  when: omniwm_settings.stat.exists
+  tags: omniwm
+
+# The workspace bar lives in the shell profile, which holds only these values
 - name: Configure OmniWM workspace bar
-  community.general.ini_file:
-    path: ~/.config/omniwm/shell/shell.toml
-    section: "{{ item.section }}"
-    option: "{{ item.option }}"
-    value: "{{ item.value }}"
+  ansible.builtin.copy:
+    dest: ~/.config/omniwm/shell/shell.luau
     mode: u=rw,g=r,o=r
-  loop:
-    # keep-sorted start block=yes
-    - section: profiles.default
-      option: center
-      value: '["workspaces"]'
-    - section: profiles.default
-      option: leading
-      value: "[]"
-    - section: profiles.default
-      option: trailing
-      value: "[]"
-    - section: profiles.default.workspaceBar
-      option: backgroundOpacity
-      value: "0.0"
-    - section: profiles.default.workspaceBar
-      option: fullWidth
-      value: "false"
-    - section: profiles.default.workspaceBar
-      option: height
-      value: "24.0"
-    - section: profiles.default.workspaceBar
-      option: position
-      value: '"belowMenuBar"'
-    - section: profiles.default.workspaceBar
-      option: reserveLayoutSpace
-      value: "false"
-    - section: profiles.default.workspaceBar
-      option: windowLevel
-      value: '"popup"'
-    - section: profiles.default.workspaceBar.textColor
-      option: alpha
-      value: "1.0"
-    - section: profiles.default.workspaceBar.textColor
-      option: blue
-      value: "1.0"
-    - section: profiles.default.workspaceBar.textColor
-      option: green
-      value: "1.0"
-    - section: profiles.default.workspaceBar.textColor
-      option: red
-      value: "1.0"
-    # keep-sorted end
+    content: |
+      return {
+          profiles = {
+              default = {
+                  center = {
+                      "workspaces",
+                  },
+                  leading = {},
+                  trailing = {},
+                  workspaceBar = {
+                      backgroundOpacity = 0.0,
+                      fullWidth = false,
+                      height = 24.0,
+                      position = "belowMenuBar",
+                      reserveLayoutSpace = false,
+                      textColor = {
+                          alpha = 1.0,
+                          blue = 1.0,
+                          green = 1.0,
+                          red = 1.0,
+                      },
+                      windowLevel = "popup",
+                  },
+              },
+          },
+      }
   when: omniwm_settings.stat.exists
+  tags: omniwm
 
 - name: Create directory for topgrade inside ~/.config
   ansible.builtin.file:
@@ -1253,6 +1283,9 @@
     - section: brew
       option: greedy_cask
       value: "true"
+    - section: git
+      option: arguments
+      value: '"--rebase --autostash"'
     - section: git
       option: fallback_to_fetch_default
       value: "true"
